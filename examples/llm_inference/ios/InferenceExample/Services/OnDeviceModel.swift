@@ -15,6 +15,27 @@
 import Foundation
 import MediaPipeTasksGenAI
 import MediaPipeTasksGenAIC
+import Darwin
+
+
+struct ThreadCounter {
+    static func currentThreadCount() -> Int {
+        var threads: thread_act_array_t?
+        var threadCount: mach_msg_type_number_t = 0
+        
+        let result = task_threads(mach_task_self_, &threads, &threadCount)
+        
+        if result == KERN_SUCCESS {
+            // We must deallocate the memory the kernel gave us to avoid a leak
+            if let threads = threads {
+                let size = vm_size_t(Int(threadCount) * MemoryLayout<thread_t>.stride)
+                vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: threads)), size)
+            }
+            return Int(threadCount)
+        }
+        return 0
+    }
+}
 
 /// Represents the LLM that will be used for inference.  It manages a MediaPipe `LlmInference` under the hood.
 struct OnDeviceModel {
@@ -23,6 +44,7 @@ struct OnDeviceModel {
 
   let maxTokens = 1024
   let decdodeTokenOffset = 256
+  let threadCount: Int
 
   let modelCategory: Model
 
@@ -30,8 +52,16 @@ struct OnDeviceModel {
     modelCategory = model
     let options = LlmInference.Options(modelPath: try model.modelPath)
     options.maxTokens = maxTokens
-
+      
+    let baselineThreads = ThreadCounter.currentThreadCount()
+      
     inference = try LlmInference(options: options)
+    
+      
+    let currentThreads = ThreadCounter.currentThreadCount()
+    let delta = currentThreads - baselineThreads
+    
+    self.threadCount = max(delta, 0)
   }
 }
 
@@ -43,6 +73,10 @@ final class Chat {
 
   /// MediaPipe session managed by the current instance.
   private var session: LlmInference.Session
+    
+  func countTokens(text: String) throws -> Int {
+          return try session.sizeInTokens(text: text)
+  }
 
   init(model: OnDeviceModel) throws {
     self.model = model

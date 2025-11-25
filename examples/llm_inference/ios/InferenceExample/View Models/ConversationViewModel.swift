@@ -184,10 +184,61 @@ class ConversationViewModel: ObservableObject {
       ?? remainingSizeInTokens
   }
 
+    private func internalSendMessage(_ text: String) async {
+        guard let chat, let model else {
+          currentState = .criticalError(error: InferenceError.onDeviceModelNotInitialized)
+          return
+        }
+
+        currentState = .promptSubmitted
+        
+        // 1. Capture Start Time
+        let startTime = Date()
+
+        defer {
+          currentState = remainingSizeInTokens == 0 ? .nonCriticalError(error: .tokensExceeded) : .done
+        }
+
+        let userViewModel = MessageViewModel(chatMessage: ChatMessage(text: text, participant: .user))
+        messageViewModels.append(userViewModel)
+
+        let systemViewModel = MessageViewModel(
+          chatMessage: ChatMessage(
+            participant: modelCategory.canReason ? .system(.thinking) : .system(.response),
+            isLoading: true))
+        messageViewModels.append(systemViewModel)
+
+        do {
+          let responseStream = try await chat.sendMessage(text)
+
+          await updateSystemViewModel(systemViewModel, responseStream: responseStream)
+          
+          // 2. Calculate and Append Speed
+          if let lastMessageVM = messageViewModels.last,
+             case .system = lastMessageVM.chatMessage.participant {
+              
+              let finalResponseText = lastMessageVM.chatMessage.text
+              
+              // Count real tokens (better than character count estimation)
+              let tokenCount = try chat.countTokens(text: finalResponseText)
+              let duration = Date().timeIntervalSince(startTime)
+              
+              let tps = duration > 0 ? Double(tokenCount) / duration : 0.0
+              
+              let threads = model.threadCount
+              lastMessageVM.update(text: String(format: "\n\n(thread count: %d, tokens/second: %.2f)", threads, tps))
+          }
+
+          recomputeSizeInTokens(prompt: "")
+        } catch {
+          handleStreamError(error, for: systemViewModel)
+        }
+      }
+    
   /// Sends the message to the currently active instance of `Chat` which in turn queries the underlying MediaPipe
   /// LlmInference.Session to asynchronously stream the response to the prompt. The method adds the new Message VM  with the
   /// message from  the user to the published `messageViewModels` and continuously updates the streamed response.
-  private func internalSendMessage(_ text: String) async {
+  private func old_internalSendMessage(_ text: String) async {
     guard let chat else {
       currentState = .criticalError(error: InferenceError.onDeviceModelNotInitialized)
       return
